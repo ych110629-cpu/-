@@ -19,8 +19,10 @@ const inspectionOptions = [
   "防水工程-外牆窗框防水",
   "防水工程-防水試水",
 ];
+const lineLocationInspection = "防水工程-外牆樓層接縫";
 const standardOptions = [
   "施工面應乾燥、平順、無突出物及雜物",
+  "應打鑿V槽；施工面應乾燥、平順、無突出物及雜物",
   "防水測試時間：48 小時",
   "無毒防水膜：均勻塗布，無剝離、脫落",
   "角隅斜角彈泥＋玻纖網或纖維絲：纖維網長度＝30 cm",
@@ -87,6 +89,31 @@ function escapeHtml(value) {
   })[character]);
 }
 
+function parseLineLocation(value) {
+  const match = String(value || "").match(/^X\(([^)]*)\)~X\(([^)]*)\);Y\(([^)]*)\)~Y\(([^)]*)\)$/);
+  return match
+    ? { x1: match[1], x2: match[2], y1: match[3], y2: match[4] }
+    : { x1: "", x2: "", y1: "", y2: "" };
+}
+
+function formatLineLocation(parts) {
+  if (!parts.x1 && !parts.x2 && !parts.y1 && !parts.y2) return "";
+  return `X(${parts.x1})~X(${parts.x2});Y(${parts.y1})~Y(${parts.y2})`;
+}
+
+function renderRoomField(item, index) {
+  if (item.item === lineLocationInspection) {
+    const parts = parseLineLocation(item.room);
+    return `<label class="location-field line-location-field"><span>位置</span><span class="line-location-inputs">
+      <span>X(</span><input data-location-part="x1" inputmode="numeric" pattern="[0-9]*" maxlength="2" aria-label="第 ${index + 1} 筆位置 X 起點" value="${escapeHtml(parts.x1)}" /><span>)~X(</span>
+      <input data-location-part="x2" inputmode="numeric" pattern="[0-9]*" maxlength="2" aria-label="第 ${index + 1} 筆位置 X 終點" value="${escapeHtml(parts.x2)}" /><span>);Y(</span>
+      <input data-location-part="y1" inputmode="numeric" pattern="[0-9]*" maxlength="2" aria-label="第 ${index + 1} 筆位置 Y 起點" value="${escapeHtml(parts.y1)}" /><span>)~Y(</span>
+      <input data-location-part="y2" inputmode="numeric" pattern="[0-9]*" maxlength="2" aria-label="第 ${index + 1} 筆位置 Y 終點" value="${escapeHtml(parts.y2)}" /><span>)</span>
+    </span></label>`;
+  }
+  return `<label class="location-field"><span>房號</span><input list="roomOptions" data-field="room" aria-label="第 ${index + 1} 筆房號" value="${escapeHtml(item.room)}" placeholder="選擇／輸入" /></label>`;
+}
+
 function renderChecklist() {
   const masterIndex = getSyncSourceIndex();
   emptyState.hidden = checklistItems.length > 0;
@@ -103,10 +130,10 @@ function renderChecklist() {
             <option value=""${item.item ? "" : " selected"}>請選擇檢查項目</option>
             ${inspectionOptions.map((option) => `<option value="${escapeHtml(option)}"${item.item === option ? " selected" : ""}>${escapeHtml(option)}</option>`).join("")}
           </select></label>
-          <div class="location-selects" aria-label="檢查位置">
+          <div class="location-selects${item.item === lineLocationInspection ? " line-location-selects" : ""}" aria-label="檢查位置">
             <label class="location-field"><span>棟別</span><input list="buildingOptions" data-field="building" aria-label="第 ${index + 1} 筆棟別" value="${escapeHtml(item.building)}" placeholder="選擇／輸入" ${index === masterIndex ? "" : "disabled title='依第一張照片同步'"} /></label>
             <label class="location-field"><span>樓層</span><input list="floorOptions" data-field="floor" aria-label="第 ${index + 1} 筆樓層" value="${escapeHtml(item.floor)}" placeholder="選擇／輸入" ${index === masterIndex ? "" : "disabled title='依第一張照片同步'"} /></label>
-            <label class="location-field"><span>房號</span><input list="roomOptions" data-field="room" aria-label="第 ${index + 1} 筆房號" value="${escapeHtml(item.room)}" placeholder="選擇／輸入" /></label>
+            ${renderRoomField(item, index)}
           </div>
         </div>
         <label class="record-long-field record-standard-field"><span>檢查標準：</span>
@@ -132,7 +159,7 @@ function createRecord(photo = null) {
     item: master?.item || "",
     building,
     floor: master?.floor || "",
-    room: photo ? nextRoomNumber(building) : "",
+    room: photo && master?.item !== lineLocationInspection ? nextRoomNumber(building) : "",
     standard: master?.standard || "",
     actual: master?.standard || "",
     photo,
@@ -148,15 +175,25 @@ function roomNumberRange(building) {
 function nextRoomNumber(building) {
   const range = roomNumberRange(building);
   if (!range) return "";
-  const usedRooms = new Set(checklistItems.filter((item) => item.photo).map((item) => item.room));
+  let maxNumber = 0;
+  checklistItems.filter((item) => item.photo).forEach((item) => {
+    const match = String(item.room).match(new RegExp(`^${range.prefix}(\\d+)$`));
+    if (match) maxNumber = Math.max(maxNumber, Number(match[1]));
+  });
+  if (maxNumber >= 1) {
+    return maxNumber < range.limit ? `${range.prefix}${maxNumber + 1}` : "";
+  }
   for (let number = 1; number <= range.limit; number += 1) {
     const room = `${range.prefix}${number}`;
-    if (!usedRooms.has(room)) return room;
+    if (!checklistItems.filter((item) => item.photo).some((item) => item.room === room)) return room;
   }
   return "";
 }
 
 function assignRoomNumbers(building) {
+  if (checklistItems[getSyncSourceIndex()]?.item === lineLocationInspection) {
+    return { count: checklistItems.filter((item) => item.photo).length, limit: 0 };
+  }
   const range = roomNumberRange(building);
   const photoRows = checklistItems
     .map((item, index) => ({ item, index }))
@@ -169,6 +206,38 @@ function assignRoomNumbers(building) {
     control.value = item.room;
   });
   return { count: photoRows.length, limit: range?.limit || 0 };
+}
+
+function reorderRoomNumbers(index, correctedRoom) {
+  if (checklistItems[getSyncSourceIndex()]?.item === lineLocationInspection) return;
+  const match = String(correctedRoom).trim().match(/^(.*?)(\d+)$/);
+  if (!match) return;
+
+  const prefix = match[1];
+  let nextNumber = Number(match[2]) + 1;
+  if (!Number.isSafeInteger(nextNumber)) return;
+  const range = roomNumberRange(checklistItems[getSyncSourceIndex()]?.building);
+
+  const photoRows = checklistItems
+    .map((item, rowIndex) => ({ item, rowIndex }))
+    .filter(({ item }) => item.photo);
+  const editedPhotoPosition = photoRows.findIndex(({ rowIndex }) => rowIndex === index);
+  if (editedPhotoPosition < 0) return;
+
+  photoRows.slice(editedPhotoPosition + 1).forEach(({ item }) => {
+    if (range && prefix === range.prefix && nextNumber > range.limit) {
+      item.room = "";
+    } else {
+      item.room = `${prefix}${String(nextNumber).padStart(match[2].length > 1 && /^0/.test(match[2]) ? match[2].length : 1, "0")}`;
+    }
+    nextNumber += 1;
+  });
+
+  checklistBody.querySelectorAll('[data-field="room"]').forEach((control) => {
+    const rowIndex = Number(control.closest("tr").dataset.index);
+    const item = checklistItems[rowIndex];
+    if (item) control.value = item.room;
+  });
 }
 
 function getSyncSourceIndex() {
@@ -185,6 +254,18 @@ function syncPrimaryField(field, value) {
   checklistBody.querySelectorAll(`[data-field="${field}"]`).forEach((control) => {
     const index = Number(control.closest("tr").dataset.index);
     if (index !== masterIndex) control.value = value;
+  });
+}
+
+function updateRoomFieldModes() {
+  checklistBody.querySelectorAll(".location-field").forEach((field) => {
+    const row = field.closest("tr");
+    if (!row) return;
+    const index = Number(row.dataset.index);
+    const label = field.querySelector('[data-field="room"]')?.closest(".location-field") || field;
+    if (index >= 0 && (label.querySelector('[data-location-part]') || label.querySelector('[data-field="room"]'))) {
+      label.outerHTML = renderRoomField(checklistItems[index], index);
+    }
   });
 }
 
@@ -206,6 +287,17 @@ document.querySelector("#clearRowsButton").addEventListener("click", () => {
 });
 
 checklistBody.addEventListener("input", (event) => {
+  const locationPart = event.target.dataset.locationPart;
+  if (locationPart) {
+    event.target.value = event.target.value.replace(/\D/g, "").slice(0, 2);
+    const row = event.target.closest("tr");
+    if (!row) return;
+    const item = checklistItems[Number(row.dataset.index)];
+    const parts = parseLineLocation(item.room);
+    parts[locationPart] = event.target.value;
+    item.room = formatLineLocation(parts);
+    return;
+  }
   const field = event.target.dataset.field;
   const row = event.target.closest("tr");
   if (field && row) checklistItems[Number(row.dataset.index)][field] = event.target.value;
@@ -216,8 +308,20 @@ checklistBody.addEventListener("change", (event) => {
   if (!field || !row) return;
   const index = Number(row.dataset.index);
   checklistItems[index][field] = event.target.value;
+  if (field === "room") {
+    reorderRoomNumbers(index, event.target.value);
+  }
   if (index === getSyncSourceIndex() && ["checkDate", "item", "building", "floor", "standard"].includes(field)) {
     syncPrimaryField(field, event.target.value);
+    if (field === "item") {
+      if (event.target.value === lineLocationInspection) {
+        checklistItems.forEach((item) => { item.room = ""; });
+        checklistBody.querySelectorAll('[data-field="room"]').forEach((control) => { control.value = ""; });
+      } else {
+        assignRoomNumbers(checklistItems[index].building);
+      }
+      updateRoomFieldModes();
+    }
     if (field === "standard") {
       checklistItems.forEach((item) => {
         item.actual = event.target.value;
